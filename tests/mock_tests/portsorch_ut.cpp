@@ -20,6 +20,7 @@
 #include "warm_restart.h"
 #undef private
 
+#include <algorithm>
 #include <sstream>
 
 // Add operator<< for vector<uint32_t> to support boost::variant printing in tests for SerdesValue
@@ -5615,5 +5616,157 @@ namespace portsorch_test
         ASSERT_TRUE(ts.empty());
 
         ASSERT_FALSE(gPortsOrch->getPort("Vlan200", vlan));
+    }
+
+    static std::set<sai_port_stat_t> supportedPortStats;
+
+    static bool utPortStatSupported(sai_port_stat_t stat)
+    {
+        return supportedPortStats.count(stat) != 0;
+    }
+
+    static bool portStatListContains(const std::vector<sai_port_stat_t> &statIds, sai_port_stat_t stat)
+    {
+        return std::find(statIds.cbegin(), statIds.cend(), stat) != statIds.cend();
+    }
+
+    static const std::vector<sai_port_stat_t> jumboStatIds =
+    {
+        SAI_PORT_STAT_IF_IN_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_2047_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_2048_TO_4095_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_4096_TO_9216_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_9217_TO_16383_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_2047_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_2048_TO_4095_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_4096_TO_9216_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_9217_TO_16383_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS
+    };
+
+    static const sai_port_stat_t inHistogramStatIds[] =
+    {
+        SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_2047_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_2048_TO_4095_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_4096_TO_9216_OCTETS,
+        SAI_PORT_STAT_ETHER_IN_PKTS_9217_TO_16383_OCTETS
+    };
+
+    static const sai_port_stat_t outHistogramStatIds[] =
+    {
+        SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_2047_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_2048_TO_4095_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_4096_TO_9216_OCTETS,
+        SAI_PORT_STAT_ETHER_OUT_PKTS_9217_TO_16383_OCTETS
+    };
+
+    TEST(PortStatIds, JumboHistogramOmits1519ToMax)
+    {
+        supportedPortStats.clear();
+        for (const auto stat : inHistogramStatIds)
+        {
+            supportedPortStats.insert(stat);
+        }
+        for (const auto stat : outHistogramStatIds)
+        {
+            supportedPortStats.insert(stat);
+        }
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS);
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS);
+
+        const auto selected = selectPortStatIds(jumboStatIds, utPortStatSupported);
+
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_IF_IN_OCTETS));
+        for (const auto stat : inHistogramStatIds)
+        {
+            EXPECT_TRUE(portStatListContains(selected, stat));
+        }
+        for (const auto stat : outHistogramStatIds)
+        {
+            EXPECT_TRUE(portStatListContains(selected, stat));
+        }
+        EXPECT_FALSE(portStatListContains(selected, SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS));
+        EXPECT_FALSE(portStatListContains(selected, SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS));
+    }
+
+    TEST(PortStatIds, RangeCounterReplacesUnsupportedHistogram)
+    {
+        supportedPortStats.clear();
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS);
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS);
+
+        const auto selected = selectPortStatIds(jumboStatIds, utPortStatSupported);
+
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_IF_IN_OCTETS));
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS));
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS));
+        for (const auto stat : inHistogramStatIds)
+        {
+            EXPECT_FALSE(portStatListContains(selected, stat));
+        }
+        for (const auto stat : outHistogramStatIds)
+        {
+            EXPECT_FALSE(portStatListContains(selected, stat));
+        }
+    }
+
+    TEST(PortStatIds, CapabilityQueryFailureKeepsHistogram)
+    {
+        supportedPortStats.clear();
+
+        const auto selected = selectPortStatIds(jumboStatIds, utPortStatSupported);
+
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_IF_IN_OCTETS));
+        for (const auto stat : inHistogramStatIds)
+        {
+            EXPECT_TRUE(portStatListContains(selected, stat));
+        }
+        for (const auto stat : outHistogramStatIds)
+        {
+            EXPECT_TRUE(portStatListContains(selected, stat));
+        }
+        EXPECT_FALSE(portStatListContains(selected, SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS));
+        EXPECT_FALSE(portStatListContains(selected, SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS));
+    }
+
+    TEST(PortStatIds, PerDirectionJumboSelection)
+    {
+        supportedPortStats.clear();
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_2047_OCTETS);
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS);
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS);
+
+        const auto selected = selectPortStatIds(jumboStatIds, utPortStatSupported);
+
+        for (const auto stat : inHistogramStatIds)
+        {
+            EXPECT_FALSE(portStatListContains(selected, stat));
+        }
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS));
+        for (const auto stat : outHistogramStatIds)
+        {
+            EXPECT_FALSE(portStatListContains(selected, stat));
+        }
+        EXPECT_TRUE(portStatListContains(selected, SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS));
+    }
+
+    TEST(PortStatIds, PartialHistogramWithoutRangeKeepsHistogram)
+    {
+        supportedPortStats.clear();
+        supportedPortStats.insert(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_2047_OCTETS);
+
+        const auto selected = selectPortStatIds(jumboStatIds, utPortStatSupported);
+
+        for (const auto stat : inHistogramStatIds)
+        {
+            EXPECT_TRUE(portStatListContains(selected, stat));
+        }
+        for (const auto stat : outHistogramStatIds)
+        {
+            EXPECT_TRUE(portStatListContains(selected, stat));
+        }
+        EXPECT_FALSE(portStatListContains(selected, SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS));
+        EXPECT_FALSE(portStatListContains(selected, SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS));
     }
 }

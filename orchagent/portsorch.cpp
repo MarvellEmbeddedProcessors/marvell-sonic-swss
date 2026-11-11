@@ -687,6 +687,90 @@ static bool isPortStatSupported(sai_port_stat_t stat)
     );
 }
 
+static const sai_port_stat_t inJumboHistogramStatIds[] =
+{
+    SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_2047_OCTETS,
+    SAI_PORT_STAT_ETHER_IN_PKTS_2048_TO_4095_OCTETS,
+    SAI_PORT_STAT_ETHER_IN_PKTS_4096_TO_9216_OCTETS,
+    SAI_PORT_STAT_ETHER_IN_PKTS_9217_TO_16383_OCTETS
+};
+
+static const sai_port_stat_t outJumboHistogramStatIds[] =
+{
+    SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_2047_OCTETS,
+    SAI_PORT_STAT_ETHER_OUT_PKTS_2048_TO_4095_OCTETS,
+    SAI_PORT_STAT_ETHER_OUT_PKTS_4096_TO_9216_OCTETS,
+    SAI_PORT_STAT_ETHER_OUT_PKTS_9217_TO_16383_OCTETS
+};
+
+std::vector<sai_port_stat_t> selectPortStatIds(
+    const std::vector<sai_port_stat_t> &baseStatIds,
+    bool (*isSupported)(sai_port_stat_t))
+{
+    const bool inHistogramComplete = std::all_of(
+        std::begin(inJumboHistogramStatIds),
+        std::end(inJumboHistogramStatIds),
+        isSupported);
+    const bool outHistogramComplete = std::all_of(
+        std::begin(outJumboHistogramStatIds),
+        std::end(outJumboHistogramStatIds),
+        isSupported);
+    const bool useInRange = !inHistogramComplete &&
+        isSupported(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS);
+    const bool useOutRange = !outHistogramComplete &&
+        isSupported(SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS);
+
+    std::vector<sai_port_stat_t> selected;
+    selected.reserve(baseStatIds.size() + 2);
+    for (const auto stat : baseStatIds)
+    {
+        if (stat == SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS ||
+            stat == SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS)
+        {
+            continue;
+        }
+        if (useInRange &&
+            std::find(std::begin(inJumboHistogramStatIds), std::end(inJumboHistogramStatIds), stat) !=
+                std::end(inJumboHistogramStatIds))
+        {
+            continue;
+        }
+        if (useOutRange &&
+            std::find(std::begin(outJumboHistogramStatIds), std::end(outJumboHistogramStatIds), stat) !=
+                std::end(outJumboHistogramStatIds))
+        {
+            continue;
+        }
+        selected.push_back(stat);
+    }
+
+    if (useInRange)
+    {
+        selected.push_back(SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS);
+    }
+    if (useOutRange)
+    {
+        selected.push_back(SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS);
+    }
+    return selected;
+}
+
+static const std::vector<sai_port_stat_t> &effectivePortStatIds()
+{
+    static const std::vector<sai_port_stat_t> statIds = []() {
+        auto selected = selectPortStatIds(port_stat_ids, isPortStatSupported);
+        const bool inRange = std::find(selected.cbegin(), selected.cend(),
+            SAI_PORT_STAT_ETHER_IN_PKTS_1519_TO_MAX_OCTETS) != selected.cend();
+        const bool outRange = std::find(selected.cbegin(), selected.cend(),
+            SAI_PORT_STAT_ETHER_OUT_PKTS_1519_TO_MAX_OCTETS) != selected.cend();
+        SWSS_LOG_NOTICE("Port 1519-to-max counters: rx %s, tx %s",
+            inRange ? "enabled" : "omitted",
+            outRange ? "enabled" : "omitted");
+        return selected;
+    }();
+    return statIds;
+}
+
 static bool isMlnxPlatform()
 {
     const auto *platform = std::getenv("platform");
@@ -4187,7 +4271,7 @@ void PortsOrch::registerPort(Port &p)
     If they are enabled, install the counters immediately */
     if (flex_counters_orch->getPortCountersState())
     {
-        auto port_counter_stats = generateCounterStats(port_stat_ids, sai_serialize_port_stat);
+        auto port_counter_stats = generateCounterStats(effectivePortStatIds(), sai_serialize_port_stat);
         port_stat_manager.setCounterIdList(p.m_port_id,
                 CounterType::PORT, port_counter_stats);
         auto gbport_counter_stats = generateCounterStats(gbport_stat_ids, sai_serialize_port_stat);
@@ -9176,7 +9260,7 @@ void PortsOrch::generatePortCounterMap()
         return;
     }
 
-    auto port_counter_stats = generateCounterStats(port_stat_ids, sai_serialize_port_stat);
+    auto port_counter_stats = generateCounterStats(effectivePortStatIds(), sai_serialize_port_stat);
     auto gbport_counter_stats = generateCounterStats(gbport_stat_ids, sai_serialize_port_stat);
     for (const auto& it: m_portList)
     {

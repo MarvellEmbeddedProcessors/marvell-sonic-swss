@@ -666,4 +666,18 @@ private:
     friend class portphyattr_test::PortAttrTest;
     friend class portphyserdesattr_test::PortSerdesAttrTest;
 };
+
+/*
+ * Choose which jumbo size counters to poll.
+ * A direction that supports all four histogram buckets keeps those buckets and
+ * omits the 1519-to-max range counter. Otherwise the range counter is used when
+ * it is supported, including when only some histogram buckets are supported.
+ * When the range counter is not supported either, the histogram ids are kept.
+ * isSupported returning false for every stat (capability query failed, or
+ * neither family implemented) takes that same fallback.
+ */
+std::vector<sai_port_stat_t> selectPortStatIds(
+    const std::vector<sai_port_stat_t> &baseStatIds,
+    bool (*isSupported)(sai_port_stat_t));
+
 #endif /* SWSS_PORTSORCH_H */
